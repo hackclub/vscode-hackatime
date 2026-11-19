@@ -139,4 +139,6 @@ jobs:
         run: |
           # notes are this version's CHANGELOG.md section
           awk -v heading="## ${TAG#v} " 'index($0, heading) == 1 { found = 1; next } /^## / && found { exit } found' CHANGELOG.md > notes.md
-          gh release create "$TAG" "hackatime.vsix#hackatime-${TAG#v}.vsix" --verify-tag --title "$TAG" --notes-file notes.md
+          # the uploaded file keeps its own name (a #label only changes the link text)
+          mv hackatime.vsix "hackatime-${TAG#v}.vsix"
+          gh release create "$TAG" "hackatime-${TAG#v}.vsix" --verify-tag --title "$TAG" --notes-file notes.md
