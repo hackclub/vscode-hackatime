@@ -35,9 +35,7 @@ import {
   LOGIN_REMINDER,
   NOT_LOGGED_IN_TEXT,
   NOT_LOGGED_IN_TOOLTIP,
-  SAVED_ACTIVITY_ADD,
-  SAVED_ACTIVITY_DISCARD,
-  savedActivityPrompt,
+  askAboutSavedActivity,
 } from './saved-activity';
 
 export class Hackatime {
@@ -730,16 +728,15 @@ export class Hackatime {
       this.logger.warnException(e);
     }
 
-    const { message, detail } = savedActivityPrompt(count, times);
-    const choice = await vscode.window.showWarningMessage(
-      message,
-      { modal: true, detail },
-      SAVED_ACTIVITY_ADD,
-      SAVED_ACTIVITY_DISCARD,
+    const choice = await askAboutSavedActivity(
+      (message, detail, ...items) =>
+        vscode.window.showWarningMessage(message, { modal: true, detail }, ...items),
+      count,
+      times,
     );
 
-    if (choice === SAVED_ACTIVITY_ADD) return true;
-    if (choice === SAVED_ACTIVITY_DISCARD) {
+    if (choice === 'add') return true;
+    if (choice === 'discard') {
       try {
         await discardOfflineQueue(binary, options);
         return true;

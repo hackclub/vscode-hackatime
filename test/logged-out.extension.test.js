@@ -11,6 +11,9 @@ const {
   savedActivityPrompt,
   SAVED_ACTIVITY_ADD,
   SAVED_ACTIVITY_DISCARD,
+  SAVED_ACTIVITY_DELETE,
+  SAVED_ACTIVITY_GO_BACK,
+  askAboutSavedActivity,
 } = require('../out/src/saved-activity');
 const {
   discardOfflineQueue,
@@ -26,8 +29,11 @@ const { Hackatime: WebHackatime } = require('../out/src/web/wakatime');
 const at = (y, mo, d, h, mi) => new Date(y, mo, d, h, mi).getTime() / 1000;
 
 // swaps vscode.window message functions for the length of a test
+// choices.warning can be a list, answered in order (then undefined), for the dialogs that
+// come one after another
 function stubMessages(choices = {}) {
   const shown = [];
+  const warnings = Array.isArray(choices.warning) ? [...choices.warning] : null;
   const original = {
     warn: vscode.window.showWarningMessage,
     info: vscode.window.showInformationMessage,
@@ -35,7 +41,7 @@ function stubMessages(choices = {}) {
   };
   vscode.window.showWarningMessage = async (message, ...rest) => {
     shown.push({ kind: 'warning', message, rest });
-    return choices.warning;
+    return warnings ? warnings.shift() : choices.warning;
   };
   vscode.window.showInformationMessage = async (message, ...rest) => {
     shown.push({ kind: 'info', message, rest });
@@ -84,6 +90,54 @@ suite('saved activity wording', () => {
     const many = savedActivityPrompt(12, [], now);
     assert.ok(many.detail.includes('12 heartbeats'), many.detail);
     assert.ok(many.detail.includes(SAVED_ACTIVITY_DISCARD), many.detail);
+  });
+});
+
+suite('Discard asks twice', () => {
+  // answers the dialogs in order and records what each one asked
+  const scripted = (...answers) => {
+    const asked = [];
+    const ask = async (message, detail, ...items) => {
+      asked.push({ message, items });
+      return answers.shift();
+    };
+    return { ask, asked };
+  };
+  const now = new Date(2026, 10, 19, 15, 0);
+  const times = [new Date(2026, 10, 19, 14, 10).getTime() / 1000];
+
+  test('Discard, then Delete, discards', async () => {
+    const { ask, asked } = scripted(SAVED_ACTIVITY_DISCARD, SAVED_ACTIVITY_DELETE);
+    assert.strictEqual(await askAboutSavedActivity(ask, 3, times, now), 'discard');
+    assert.strictEqual(asked.length, 2);
+    assert.strictEqual(asked[1].message, 'Delete 3 saved heartbeats?');
+    assert.deepStrictEqual(asked[1].items, [SAVED_ACTIVITY_DELETE, SAVED_ACTIVITY_GO_BACK]);
+  });
+
+  test('Go back returns to the first question', async () => {
+    const { ask, asked } = scripted(
+      SAVED_ACTIVITY_DISCARD,
+      SAVED_ACTIVITY_GO_BACK,
+      SAVED_ACTIVITY_ADD,
+    );
+    assert.strictEqual(await askAboutSavedActivity(ask, 1, times, now), 'add');
+    assert.deepStrictEqual(
+      asked.map((a) => a.items[0]),
+      [SAVED_ACTIVITY_ADD, SAVED_ACTIVITY_DELETE, SAVED_ACTIVITY_ADD],
+    );
+    assert.strictEqual(asked[1].message, 'Delete 1 saved heartbeat?');
+  });
+
+  test('closing the second question also goes back instead of deleting', async () => {
+    const { ask, asked } = scripted(SAVED_ACTIVITY_DISCARD, undefined, undefined);
+    assert.strictEqual(await askAboutSavedActivity(ask, 2, times, now), undefined);
+    assert.strictEqual(asked.length, 3);
+  });
+
+  test('Add skips the second question', async () => {
+    const { ask, asked } = scripted(SAVED_ACTIVITY_ADD);
+    assert.strictEqual(await askAboutSavedActivity(ask, 2, times, now), 'add');
+    assert.strictEqual(asked.length, 1);
   });
 });
 
@@ -211,10 +265,22 @@ suite('desktop: logged out heartbeats (extension host)', function () {
 
   test('"Discard" clears the saved activity before logging in', async () => {
     queueKeyless([1795000000]);
-    const shown = stubMessages({ warning: SAVED_ACTIVITY_DISCARD });
+    const shown = stubMessages({ warning: [SAVED_ACTIVITY_DISCARD, SAVED_ACTIVITY_DELETE] });
     try {
       assert.strictEqual(await loginHarness().confirmSavedActivityBeforeLogin(), true);
       assert.strictEqual(await getOfflineCount(cliPath, cliOptions), 0);
+    } finally {
+      shown.restore();
+    }
+  });
+
+  test('"Discard" then "Go back" then closing keeps the activity', async () => {
+    queueKeyless([1795000000]);
+    const shown = stubMessages({ warning: [SAVED_ACTIVITY_DISCARD, SAVED_ACTIVITY_GO_BACK] });
+    try {
+      assert.strictEqual(await loginHarness().confirmSavedActivityBeforeLogin(), false);
+      assert.strictEqual(await getOfflineCount(cliPath, cliOptions), 1);
+      assert.strictEqual(shown.filter((s) => s.kind === 'warning').length, 3);
     } finally {
       shown.restore();
     }
@@ -358,7 +424,7 @@ suite('web: heartbeat queue', () => {
   });
 
   test('"Discard" drops the saved activity without sending it', async () => {
-    shown = stubMessages({ warning: SAVED_ACTIVITY_DISCARD });
+    shown = stubMessages({ warning: [SAVED_ACTIVITY_DISCARD, SAVED_ACTIVITY_DELETE] });
     const web = makeWeb();
     web.heartbeats = [hb(1795000000)];
     await web.sendHeartbeats();
@@ -368,6 +434,35 @@ suite('web: heartbeat queue', () => {
 
     assert.strictEqual(requests.length, 0);
     assert.strictEqual(queue(web).length, 0);
+  });
+
+  test('"Discard" then "Go back" then "Add to my account" still sends it', async () => {
+    shown = stubMessages({
+      warning: [SAVED_ACTIVITY_DISCARD, SAVED_ACTIVITY_GO_BACK, SAVED_ACTIVITY_ADD],
+    });
+    const web = makeWeb();
+    web.heartbeats = [hb(1795000000)];
+    await web.sendHeartbeats();
+
+    web.store.set('hackatime.apiKey', KEY);
+    await web.flushQueue();
+
+    assert.strictEqual(shown.filter((s) => s.kind === 'warning').length, 3);
+    assert.strictEqual(requests.length, 1);
+    assert.strictEqual(queue(web).length, 0);
+  });
+
+  test('closing the delete question keeps the activity', async () => {
+    shown = stubMessages({ warning: [SAVED_ACTIVITY_DISCARD, undefined, undefined] });
+    const web = makeWeb();
+    web.heartbeats = [hb(1795000000)];
+    await web.sendHeartbeats();
+
+    web.store.set('hackatime.apiKey', KEY);
+    await web.flushQueue();
+
+    assert.strictEqual(requests.length, 0);
+    assert.strictEqual(queue(web).length, 1);
   });
 
   test('closing the question keeps the activity and asks again next session', async () => {

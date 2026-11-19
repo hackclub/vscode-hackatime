@@ -54,3 +54,52 @@ export function savedActivityPrompt(
       `If someone else used this computer, choose ${SAVED_ACTIVITY_DISCARD} so their time isn't added to your account.`,
   };
 }
+
+export const SAVED_ACTIVITY_DELETE = 'Delete';
+export const SAVED_ACTIVITY_GO_BACK = 'Go back';
+
+// the second question, so one misclick on Discard can't throw away real coding time
+export function discardConfirmPrompt(count: number): { message: string; detail: string } {
+  const plural = count === 1 ? 'heartbeat' : 'heartbeats';
+  return {
+    message: `Delete ${count} saved ${plural}?`,
+    detail: "They won't be added to any account, and this can't be undone.",
+  };
+}
+
+// a modal warning: (message, detail, ...buttons) => the clicked button, or undefined if closed
+export type AskModal = (
+  message: string,
+  detail: string,
+  ...items: string[]
+) => PromiseLike<string | undefined>;
+
+// asks what to do with activity saved while logged out. Discard needs a second yes, and
+// "Go back" (or closing that second question) returns to the first one. resolves 'add',
+// 'discard', or undefined when the first question is closed without an answer.
+export async function askAboutSavedActivity(
+  ask: AskModal,
+  count: number,
+  times: number[],
+  now: Date = new Date(),
+): Promise<'add' | 'discard' | undefined> {
+  const question = savedActivityPrompt(count, times, now);
+  const confirm = discardConfirmPrompt(count);
+  for (;;) {
+    const choice = await ask(
+      question.message,
+      question.detail,
+      SAVED_ACTIVITY_ADD,
+      SAVED_ACTIVITY_DISCARD,
+    );
+    if (choice === SAVED_ACTIVITY_ADD) return 'add';
+    if (choice !== SAVED_ACTIVITY_DISCARD) return undefined;
+    const sure = await ask(
+      confirm.message,
+      confirm.detail,
+      SAVED_ACTIVITY_DELETE,
+      SAVED_ACTIVITY_GO_BACK,
+    );
+    if (sure === SAVED_ACTIVITY_DELETE) return 'discard';
+  }
+}

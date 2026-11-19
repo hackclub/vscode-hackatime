@@ -16,9 +16,7 @@ import {
   LOGIN_REMINDER,
   NOT_LOGGED_IN_TEXT,
   NOT_LOGGED_IN_TOOLTIP,
-  SAVED_ACTIVITY_ADD,
-  SAVED_ACTIVITY_DISCARD,
-  savedActivityPrompt,
+  askAboutSavedActivity,
 } from '../saved-activity';
 
 interface QueuedHeartbeat {
@@ -956,23 +954,19 @@ export class Hackatime {
 
   private async askAboutSavedActivity(): Promise<void> {
     const loggedOut = this.getQueue().filter((e) => e.loggedOut);
-    const { message, detail } = savedActivityPrompt(
+    const choice = await askAboutSavedActivity(
+      (message, detail, ...items) =>
+        vscode.window.showWarningMessage(message, { modal: true, detail }, ...items),
       loggedOut.length,
       loggedOut.map((e) => Number((e.heartbeat as WebHeartbeat).time)),
     );
-    const choice = await vscode.window.showWarningMessage(
-      message,
-      { modal: true, detail },
-      SAVED_ACTIVITY_ADD,
-      SAVED_ACTIVITY_DISCARD,
-    );
 
     const asked = new Set(loggedOut.map((e) => e.id));
-    if (choice === SAVED_ACTIVITY_ADD) {
+    if (choice === 'add') {
       await this.setQueue(
         this.getQueue().map((e) => (asked.has(e.id) ? { ...e, loggedOut: false } : e)),
       );
-    } else if (choice === SAVED_ACTIVITY_DISCARD) {
+    } else if (choice === 'discard') {
       await this.setQueue(this.getQueue().filter((e) => !asked.has(e.id)));
     } else {
       // closed without answering: keep it saved and ask again next session
