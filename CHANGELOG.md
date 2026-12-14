@@ -1,6 +1,16 @@
 
 # Changelog
 
+## 30.2.2008 (2026-12-14)
+
+- Based on upstream vscode-wakatime v30.2.1.
+- Use hackatime-cli instead of wakatime-cli, and drop the legacy macOS build.
+- Ask again before discarding saved activity.
+- Fix heartbeats failing when checking the cli's flags errors right away.
+- Send line counts for extra heartbeats, so the cli doesn't recount them from the saved file.
+- Put the version in the release file name.
+- Bump dependencies.
+
 ## 30.2.2007 (2026-11-19)
 
 - Based on upstream vscode-wakatime v30.2.1.
