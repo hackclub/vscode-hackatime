@@ -177,6 +177,14 @@ suite('hackatime-cli flag check', function () {
     assert.strictEqual(await h.cliSupportsFlag(cli, FLAG), false);
   });
 
+  // execFile can throw before it starts (a bad path, EPERM on some systems)
+  test('a check that throws right away counts as supported and is checked again', async () => {
+    const h = harness();
+    const bad = cli + '\0';
+    assert.strictEqual(await h.cliSupportsFlag(bad, FLAG), true);
+    assert.deepStrictEqual(h.cliFlagSupport, {}, 'should not be cached');
+  });
+
   test('a hanging --help times out, counts as supported and is checked again', async () => {
     writeCli('exec sleep 30\n');
     const h = harness(300);

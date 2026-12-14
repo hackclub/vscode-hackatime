@@ -1359,33 +1359,34 @@ export class Hackatime {
     const key = `${binary}\n${flag}`;
     const cached = this.cliFlagSupport[key];
     if (cached) return cached;
-    const probe = new Promise<boolean>((resolve) => {
-      const forget = () => {
-        if (this.cliFlagSupport?.[key] === probe) delete this.cliFlagSupport[key];
-        resolve(true);
-      };
-      try {
-        const options = {
-          ...Desktop.buildOptions(),
-          timeout: this.cliProbeTimeoutMs ?? CLI_PROBE_TIMEOUT_MS,
-        };
-        child_process.execFile(binary, ['--help'], options, (error, stdout) => {
-          const help = String(stdout || '');
-          // some builds print their help but exit non-zero, which is still an answer.
-          // no output (missing binary, crash) or a timeout kill is not.
-          if (error && (error.killed || !help.trim())) {
-            this.logger.debug(`hackatime-cli --help failed, retrying next time: ${error.message}`);
-            forget();
-          } else {
-            resolve(help.includes(flag));
-          }
-        });
-      } catch (e) {
-        this.logger.debugException(e);
-        forget();
-      }
-    });
+    // cached before the probe starts, so a probe that fails right away can still uncache it
+    let resolve!: (supported: boolean) => void;
+    const probe = new Promise<boolean>((r) => (resolve = r));
     this.cliFlagSupport[key] = probe;
+    const forget = () => {
+      if (this.cliFlagSupport?.[key] === probe) delete this.cliFlagSupport[key];
+      resolve(true);
+    };
+    try {
+      const options = {
+        ...Desktop.buildOptions(),
+        timeout: this.cliProbeTimeoutMs ?? CLI_PROBE_TIMEOUT_MS,
+      };
+      child_process.execFile(binary, ['--help'], options, (error, stdout) => {
+        const help = String(stdout || '');
+        // some builds print their help but exit non-zero, which is still an answer.
+        // no output (missing binary, crash) or a timeout kill is not.
+        if (error && (error.killed || !help.trim())) {
+          this.logger.debug(`hackatime-cli --help failed, retrying next time: ${error.message}`);
+          forget();
+        } else {
+          resolve(help.includes(flag));
+        }
+      });
+    } catch (e) {
+      this.logger.debugException(e);
+      forget();
+    }
     return probe;
   }
 
