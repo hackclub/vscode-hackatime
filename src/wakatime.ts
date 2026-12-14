@@ -1573,7 +1573,12 @@ export class Hackatime {
         ),
       );
       if (extraHeartbeats.length > 0) {
-        proc.stdin.write(JSON.stringify(extraHeartbeats) + '\n');
+        // the cli reads an extra heartbeat's line count from `lines`. without it the cli
+        // counts the file's lines itself, from the saved copy on disk.
+        const payload = extraHeartbeats.map(({ lines_in_file, ...h }) =>
+          lines_in_file === undefined ? h : { ...h, lines: lines_in_file },
+        );
+        proc.stdin.write(JSON.stringify(payload) + '\n');
         cleanup.push(...(extraHeartbeats.map((h) => h.local_file).filter(Boolean) as string[]));
       }
       proc.stdin.end();

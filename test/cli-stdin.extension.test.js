@@ -6,15 +6,17 @@ const os = require('os');
 const path = require('path');
 const { Hackatime } = require('../out/src/wakatime');
 
-// hackatime-cli can exit before it reads the extra heartbeats on stdin (a crash, an old
-// build, a bad flag). writing to that closed pipe must not throw out of the extension.
-suite('hackatime-cli exits without reading stdin', function () {
-  let dir, record, warnings;
+// extra heartbeats go to hackatime-cli as JSON on stdin. the cli can exit before it reads
+// them (a crash, an old build, a bad flag), and writing to that closed pipe must not throw
+// out of the extension.
+suite('hackatime-cli extra heartbeats on stdin', function () {
+  let dir, record, stdin, warnings;
 
   setup(function () {
     if (process.platform === 'win32') this.skip();
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hackatime-stdin-'));
     record = path.join(dir, 'calls.txt');
+    stdin = path.join(dir, 'stdin.json');
     warnings = [];
   });
 
@@ -22,13 +24,14 @@ suite('hackatime-cli exits without reading stdin', function () {
     if (dir) fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  // never reads stdin, just records that it ran and exits
-  const fakeCli = () => {
+  // records that it ran and exits. it only reads stdin when asked to
+  const fakeCli = (readStdin) => {
     const file = path.join(dir, 'cli');
     fs.writeFileSync(
       file,
       '#!/bin/sh\n' +
         'if [ "$1" = "--help" ]; then echo "  --sync-ai-disabled"; exit 0; fi\n' +
+        (readStdin ? `cat > '${stdin}'\n` : '') +
         `printf '%s\\n' "$@" > '${record}'\n` +
         'exit 0\n',
     );
@@ -36,8 +39,8 @@ suite('hackatime-cli exits without reading stdin', function () {
     return file;
   };
 
-  const harness = (heartbeats) => {
-    const cli = fakeCli();
+  const harness = (heartbeats, readStdin = false) => {
+    const cli = fakeCli(readStdin);
     const h = Object.create(Hackatime.prototype);
     Object.assign(h, {
       cliFlagSupport: {},
@@ -99,6 +102,31 @@ suite('hackatime-cli exits without reading stdin', function () {
     );
     const args = fs.readFileSync(record, 'utf8').split('\n');
     assert.ok(!args.includes('--extra-heartbeats'), args.join(' '));
+    assert.deepStrictEqual(warnings, []);
+  });
+
+  // the cli only reads `lines` on an extra heartbeat. a missing count makes it reread the
+  // file from disk for every extra heartbeat
+  test('extra heartbeats send their line count as lines', async () => {
+    const heartbeat = (i, lines) => ({
+      entity: path.join(dir, `${i}.ts`),
+      time: 1795000000 + i,
+      is_write: false,
+      lines_in_file: lines,
+    });
+    await sendAndSettle(
+      harness([heartbeat(1, 41), heartbeat(2, 42), heartbeat(3, undefined)], true),
+    );
+    const args = fs.readFileSync(record, 'utf8').split('\n');
+    assert.strictEqual(args[args.indexOf('--lines-in-file') + 1], '41', args.join(' '));
+    const extras = JSON.parse(fs.readFileSync(stdin, 'utf8'));
+    assert.deepStrictEqual(
+      extras.map((h) => [path.basename(h.entity), h.lines, 'lines_in_file' in h]),
+      [
+        ['2.ts', 42, false],
+        ['3.ts', undefined, false],
+      ],
+    );
     assert.deepStrictEqual(warnings, []);
   });
 });
