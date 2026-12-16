@@ -1,11 +1,12 @@
 
 # Changelog
 
-## 30.2.2008 (2026-12-14)
+## 30.2.2008 (2026-12-16)
 
 - Based on upstream vscode-wakatime v30.2.1.
-- Move from wakatime-cli to hackatime-cli in stages. Set `hackatime.cli` to pick one yourself.
+- Switch from wakatime-cli to hackatime-cli in a phased rollout, starting with 20% of installs. Set `hackatime.cli` to pick one yourself.
 - Drop the legacy macOS build of the cli.
+- Add "Hackatime: Copy Debug Information".
 - Ask again before discarding saved activity.
 - Fix heartbeats failing when checking the cli's flags errors right away.
 - Send line counts for extra heartbeats, so the cli doesn't recount them from the saved file.
