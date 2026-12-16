@@ -28,3 +28,4 @@ tags.temp
 tsconfig.test.json
 .github/**
 scripts/**
+cli-rollout.json

@@ -25,6 +25,14 @@ import { FileSelectionMap, HumanTypingMap, LineCounts, LinesInFiles } from './ty
 import { Utils } from './utils';
 import { Options, Setting } from './options';
 
+import { CliFlavor, cliName, setCliFlavor } from './cli-location';
+import {
+  CliChoice,
+  fetchRolloutPercent,
+  pickCliFlavor,
+  rolloutBucket,
+  validPercent,
+} from './cli-rollout';
 import { Dependencies } from './dependencies';
 import { Desktop } from './desktop';
 import { findGitRoot, isTooBroadGitRoot } from './git-root';
@@ -49,6 +57,7 @@ export class Hackatime {
   private disposable: vscode.Disposable;
   private lastFile: string;
   private lastHeartbeat: number = 0;
+  private cliChoice?: CliChoice;
   private lastDebug: boolean = false;
   private lastCompile: boolean = false;
   private lastAICodeGenerating: boolean = false;
@@ -100,6 +109,65 @@ export class Hackatime {
   }
 
   public initialize(): void {
+    this.resolveCliFlavor(() => this.initializeWithCli());
+  }
+
+  // which cli this window uses, picked once per start so it never changes mid session. a
+  // known rollout percent is used right away and refreshed for the next start; on the very
+  // first start the percent is fetched first.
+  private resolveCliFlavor(callback: () => void): void {
+    const setting = vscode.workspace.getConfiguration().get<string>('hackatime.cli');
+    const bucket = rolloutBucket(vscode.env.machineId);
+    const apply = (percent: number | undefined) => {
+      this.cliChoice = pickCliFlavor(setting, percent, bucket);
+      setCliFlavor(this.cliChoice.flavor);
+      callback();
+    };
+    if (setting === 'hackatime' || setting === 'wakatime') {
+      apply(undefined);
+      return;
+    }
+    this.options.getSetting('internal', 'cli_rollout_percent', true, (stored: Setting) => {
+      const known = validPercent(stored.value);
+      const refresh = this.refreshRolloutPercent();
+      if (known !== undefined) {
+        apply(known);
+      } else {
+        const giveUp = new Promise<undefined>((resolve) => setTimeout(resolve, 2000));
+        Promise.race([refresh, giveUp]).then(apply);
+      }
+    });
+  }
+
+  private async refreshRolloutPercent(): Promise<number | undefined> {
+    const setting = (key: string) =>
+      new Promise<string>((resolve) =>
+        this.options.getSetting('settings', key, false, (s: Setting) => resolve(s.value)),
+      );
+    try {
+      const proxy = await setting('proxy');
+      const noSSLVerify = await setting('no_ssl_verify');
+      const percent = await fetchRolloutPercent({
+        proxy: proxy || undefined,
+        strictSSL: noSSLVerify !== 'true',
+      });
+      this.options.setSetting('internal', 'cli_rollout_percent', String(percent), true);
+      return percent;
+    } catch (e) {
+      this.logger.debug(`Could not fetch the cli rollout percent: ${e}`);
+      return undefined;
+    }
+  }
+
+  private useCliFlavor(flavor: CliFlavor): void {
+    if (this.cliChoice && this.cliChoice.flavor !== flavor) {
+      this.cliChoice = { ...this.cliChoice, flavor, reason: `${this.cliChoice.reason}, fell back` };
+    }
+    setCliFlavor(flavor);
+    this.logger.debug(`Using ${cliName(flavor)} (${this.cliChoice?.reason ?? 'default'})`);
+  }
+
+  private initializeWithCli(): void {
     this.options.getSetting('settings', 'debug', false, (setting: Setting) => {
       if (setting.value === 'true') {
         this.logger.setLevel(LogLevel.DEBUG);
@@ -207,7 +275,8 @@ export class Hackatime {
             (showCodingActivity: Setting) => {
               this.showCodingActivity = showCodingActivity.value !== 'false';
 
-              this.dependencies.checkAndInstallCli(() => {
+              this.dependencies.checkAndInstallCli((flavor) => {
+                this.useCliFlavor(flavor);
                 this.forgetCliFlagSupport();
                 this.logger.debug('Hackatime initialized');
                 // don't overwrite the "not logged in" status checkApiKey just set

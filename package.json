@@ -153,6 +153,22 @@
           "description": "Defaults to https://hackatime.hackclub.com/api/hackatime/v1.",
           "scope": "application"
         },
+        "hackatime.cli": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "hackatime",
+            "wakatime"
+          ],
+          "enumDescriptions": [
+            "Follow the staged move to hackatime-cli",
+            "Always use hackatime-cli",
+            "Always use wakatime-cli"
+          ],
+          "default": "auto",
+          "description": "Which cli sends your coding activity. Applies the next time VS Code starts.",
+          "scope": "application"
+        },
         "hackatime.align": {
           "type": "string",
           "enum": [

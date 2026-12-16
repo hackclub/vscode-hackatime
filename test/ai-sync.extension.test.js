@@ -223,7 +223,10 @@ suite('hackatime-cli flag check', function () {
 
   test('the cache is cleared once the cli install or update finishes', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'wakatime.ts'), 'utf8');
-    assert.match(src, /checkAndInstallCli\(\(\) => \{\s*this\.forgetCliFlagSupport\(\);/);
+    assert.match(
+      src,
+      /checkAndInstallCli\(\(flavor\) => \{\s*this\.useCliFlavor\(flavor\);\s*this\.forgetCliFlagSupport\(\);/,
+    );
   });
 });
 

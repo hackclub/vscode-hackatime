@@ -5,7 +5,23 @@ import * as which from 'which';
 import { Desktop } from './desktop';
 import { Logger } from './logger';
 
-let cliLocationGlobal: string | undefined = undefined;
+export type CliFlavor = 'hackatime' | 'wakatime';
+
+// picked once at startup, before anything runs the cli
+let cliFlavor: CliFlavor = 'hackatime';
+const cliLocationGlobal: Partial<Record<CliFlavor, string>> = {};
+
+export function setCliFlavor(flavor: CliFlavor): void {
+  cliFlavor = flavor;
+}
+
+export function getCliFlavor(): CliFlavor {
+  return cliFlavor;
+}
+
+export function cliName(flavor: CliFlavor = cliFlavor): string {
+  return `${flavor}-cli`;
+}
 
 function architecture(): string {
   const arch = os.arch();
@@ -20,24 +36,31 @@ function osName(): string {
   return name;
 }
 
-export function getCliLocationGlobal(logger?: Logger): string | undefined {
-  if (cliLocationGlobal) return cliLocationGlobal;
+export function getCliLocationGlobal(
+  logger?: Logger,
+  flavor: CliFlavor = cliFlavor,
+): string | undefined {
+  if (cliLocationGlobal[flavor]) return cliLocationGlobal[flavor];
 
-  const binaryName = `hackatime-cli${Desktop.isWindows() ? '.exe' : ''}`;
+  const binaryName = `${cliName(flavor)}${Desktop.isWindows() ? '.exe' : ''}`;
   const found = which.sync(binaryName, { nothrow: true });
   if (found) {
-    cliLocationGlobal = found;
-    logger?.debug(`Using global hackatime-cli location: ${found}`);
+    cliLocationGlobal[flavor] = found;
+    logger?.debug(`Using global ${cliName(flavor)} location: ${found}`);
   }
 
-  return cliLocationGlobal;
+  return cliLocationGlobal[flavor];
 }
 
-export function getCliLocation(resourcesFolder: string, logger?: Logger): string {
-  const global = getCliLocationGlobal(logger);
+export function getCliLocation(
+  resourcesFolder: string,
+  logger?: Logger,
+  flavor: CliFlavor = cliFlavor,
+): string {
+  const global = getCliLocationGlobal(logger, flavor);
   if (global) return global;
 
   const ext = Desktop.isWindows() ? '.exe' : '';
-  const binary = `hackatime-cli-${osName()}-${architecture()}${ext}`;
+  const binary = `${cliName(flavor)}-${osName()}-${architecture()}${ext}`;
   return path.join(resourcesFolder, binary);
 }

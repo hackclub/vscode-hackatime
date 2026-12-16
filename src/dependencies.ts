@@ -6,7 +6,13 @@ import * as path from 'path';
 
 import { Options, Setting } from './options';
 
-import { getCliLocation, getCliLocationGlobal } from './cli-location';
+import {
+  CliFlavor,
+  cliName,
+  getCliFlavor,
+  getCliLocation,
+  getCliLocationGlobal,
+} from './cli-location';
 import { Desktop } from './desktop';
 import { downloadToFile, getJson } from './http-get';
 import { Logger } from './logger';
@@ -15,11 +21,10 @@ export class Dependencies {
   private options: Options;
   private logger: Logger;
   private resourcesLocation: string;
+  // tests point this at a fake binary
   private cliLocation?: string = undefined;
-  private cliLocationGlobal?: string = undefined;
-  private cliInstalled: boolean = false;
-  private githubDownloadUrl = 'https://github.com/hackclub/hackatime-cli/releases/latest/download';
-  private githubReleasesUrl = 'https://api.github.com/repos/hackclub/hackatime-cli/releases/latest';
+  private cliLocations: Partial<Record<CliFlavor, string>> = {};
+  private cliInstalled: Partial<Record<CliFlavor, boolean>> = {};
 
   constructor(options: Options, logger: Logger, resourcesLocation: string) {
     this.options = options;
@@ -27,36 +32,53 @@ export class Dependencies {
     this.resourcesLocation = resourcesLocation;
   }
 
-  public getCliLocation(): string {
+  public getCliLocation(flavor: CliFlavor = getCliFlavor()): string {
     if (this.cliLocation) return this.cliLocation;
-    this.cliLocation = getCliLocation(this.resourcesLocation, this.logger);
-    return this.cliLocation;
+    return (this.cliLocations[flavor] ??= getCliLocation(
+      this.resourcesLocation,
+      this.logger,
+      flavor,
+    ));
   }
 
-  public getCliLocationGlobal(): string | undefined {
-    if (this.cliLocationGlobal) return this.cliLocationGlobal;
-    this.cliLocationGlobal = getCliLocationGlobal(this.logger);
-    return this.cliLocationGlobal;
+  public getCliLocationGlobal(flavor: CliFlavor = getCliFlavor()): string | undefined {
+    return getCliLocationGlobal(this.logger, flavor);
   }
 
-  public isCliInstalled(): boolean {
-    if (this.cliInstalled) return true;
-    this.cliInstalled = fs.existsSync(this.getCliLocation());
-    return this.cliInstalled;
+  public isCliInstalled(flavor: CliFlavor = getCliFlavor()): boolean {
+    if (this.cliInstalled[flavor]) return true;
+    this.cliInstalled[flavor] = fs.existsSync(this.getCliLocation(flavor));
+    return !!this.cliInstalled[flavor];
   }
 
-  public checkAndInstallCli(callback: () => void): void {
+  // calls back with the flavor to use: the other one when this one failed to install but
+  // the other is already there
+  public checkAndInstallCli(callback: (flavor: CliFlavor) => void): void {
+    const flavor = getCliFlavor();
+    const done = () => {
+      const other: CliFlavor = flavor === 'hackatime' ? 'wakatime' : 'hackatime';
+      if (!this.isCliInstalled(flavor) && this.isCliInstalled(other)) {
+        this.logger.warn(`${cliName(flavor)} failed to install, using ${cliName(other)} instead`);
+        callback(other);
+      } else {
+        callback(flavor);
+      }
+    };
     if (!this.isCliInstalled()) {
-      this.installCli(callback);
+      this.installCli(done);
     } else {
       this.isCliLatest((isLatest) => {
         if (!isLatest) {
-          this.installCli(callback);
+          this.installCli(done);
         } else {
-          callback();
+          done();
         }
       });
     }
+  }
+
+  private githubRepo(): string {
+    return getCliFlavor() === 'wakatime' ? 'wakatime/wakatime-cli' : 'hackclub/hackatime-cli';
   }
 
   private isCliLatest(callback: (arg0: boolean) => void): void {
@@ -71,7 +93,7 @@ export class Dependencies {
       child_process.execFile(this.getCliLocation(), args, options, (error, _stdout, stderr) => {
         if (!(error != null)) {
           let currentVersion = _stdout.toString().trim() + stderr.toString().trim();
-          this.logger.debug(`Current hackatime-cli version is ${currentVersion}`);
+          this.logger.debug(`Current ${cliName()} version is ${currentVersion}`);
 
           if (currentVersion === '<local-build>') {
             callback(true);
@@ -88,7 +110,7 @@ export class Dependencies {
               const fourHours = 4 * 3600;
               if (lastAccessed && lastAccessed + fourHours > now) {
                 this.logger.debug(
-                  `Skip checking for hackatime-cli updates because recently checked ${
+                  `Skip checking for ${cliName()} updates because recently checked ${
                     now - lastAccessed
                   } seconds ago.`,
                 );
@@ -96,16 +118,16 @@ export class Dependencies {
                 return;
               }
 
-              this.logger.debug('Checking for updates to hackatime-cli...');
+              this.logger.debug(`Checking for updates to ${cliName()}...`);
               this.getLatestCliVersion((latestVersion) => {
                 if (currentVersion === latestVersion) {
-                  this.logger.debug('hackatime-cli is up to date');
+                  this.logger.debug(`${cliName()} is up to date`);
                   callback(true);
                 } else if (latestVersion) {
-                  this.logger.debug(`Found an updated hackatime-cli ${latestVersion}`);
+                  this.logger.debug(`Found an updated ${cliName()} ${latestVersion}`);
                   callback(false);
                 } else {
-                  this.logger.debug('Unable to find latest hackatime-cli version');
+                  this.logger.debug(`Unable to find latest ${cliName()} version`);
                   callback(true);
                 }
               });
@@ -121,13 +143,12 @@ export class Dependencies {
   }
 
   private getLatestCliVersion(callback: (arg0: string) => void): void {
+    const releasesUrl = `https://api.github.com/repos/${this.githubRepo()}/releases/latest`;
     this.options.getSetting('settings', 'proxy', false, (proxy: Setting) => {
       this.options.getSetting('settings', 'no_ssl_verify', false, (noSSLVerify: Setting) => {
-        this.logger.debug(
-          `Fetching latest hackatime-cli version from GitHub API: ${this.githubReleasesUrl}`,
-        );
+        this.logger.debug(`Fetching latest ${cliName()} version from GitHub API: ${releasesUrl}`);
         if (proxy.value) this.logger.debug(`Using Proxy: ${proxy.value}`);
-        getJson(this.githubReleasesUrl, {
+        getJson(releasesUrl, {
           proxy: proxy.value || undefined,
           strictSSL: noSSLVerify.value !== 'true',
           headers: { 'User-Agent': 'github.com/hackclub/vscode-hackatime' },
@@ -136,7 +157,7 @@ export class Dependencies {
             if (status == 200 && body?.tag_name) {
               this.logger.debug(`GitHub API Response ${status}`);
               const latestCliVersion = body['tag_name'];
-              this.logger.debug(`Latest hackatime-cli version from GitHub: ${latestCliVersion}`);
+              this.logger.debug(`Latest ${cliName()} version from GitHub: ${latestCliVersion}`);
               this.options.setSetting(
                 'internal',
                 'cli_version_last_accessed',
@@ -158,9 +179,9 @@ export class Dependencies {
   }
 
   private installCli(callback: () => void): void {
-    this.logger.debug(`Downloading hackatime-cli from GitHub...`);
+    this.logger.debug(`Downloading ${cliName()} from GitHub...`);
     const url = this.cliDownloadUrl();
-    let zipFile = path.join(this.resourcesLocation, 'hackatime-cli' + this.randStr() + '.zip');
+    let zipFile = path.join(this.resourcesLocation, cliName() + this.randStr() + '.zip');
     this.downloadFile(
       url,
       zipFile,
@@ -179,7 +200,7 @@ export class Dependencies {
   }
 
   private extractCli(zipFile: string, callback: () => void): void {
-    this.logger.debug(`Extracting hackatime-cli into "${this.resourcesLocation}"...`);
+    this.logger.debug(`Extracting ${cliName()} into "${this.resourcesLocation}"...`);
     this.backupCli();
     this.unzip(zipFile, this.resourcesLocation, (unzipped) => {
       if (!unzipped) {
@@ -188,16 +209,16 @@ export class Dependencies {
         this.removeCli();
         const cli = this.getCliLocation();
         try {
-          this.logger.debug('Chmod 755 hackatime-cli...');
+          this.logger.debug(`Chmod 755 ${cliName()}...`);
           fs.chmodSync(cli, 0o755);
         } catch (e) {
           this.logger.warnException(e);
         }
         const ext = Desktop.isWindows() ? '.exe' : '';
-        const link = path.join(this.resourcesLocation, `hackatime-cli${ext}`);
+        const link = path.join(this.resourcesLocation, `${cliName()}${ext}`);
         if (!this.isSymlink(link)) {
           try {
-            this.logger.debug(`Create symlink from hackatime-cli to ${cli}`);
+            this.logger.debug(`Create symlink from ${cliName()} to ${cli}`);
             fs.symlinkSync(cli, link);
           } catch (e) {
             this.logger.warnException(e);
@@ -212,7 +233,7 @@ export class Dependencies {
       }
       callback();
     });
-    this.logger.debug('Finished extracting hackatime-cli.');
+    this.logger.debug(`Finished extracting ${cliName()}.`);
   }
 
   private backupCli() {
@@ -295,7 +316,8 @@ export class Dependencies {
     const osname = this.osName();
     const arch = this.architecture();
 
-    return `${this.githubDownloadUrl}/hackatime-cli-${osname}-${arch}.zip`;
+    const binary = `${cliName()}-${osname}-${arch}`;
+    return `https://github.com/${this.githubRepo()}/releases/latest/download/${binary}.zip`;
   }
 
   private randStr(): string {
