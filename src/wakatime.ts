@@ -748,6 +748,79 @@ export class Hackatime {
     }
   }
 
+  public async copyDebugInfo(): Promise<void> {
+    await vscode.env.clipboard.writeText(await this.debugInfo());
+    vscode.window.showInformationMessage('Debug information copied');
+  }
+
+  // only allowlisted fields, never the api key or file and project names
+  public async debugInfo(): Promise<string> {
+    const home = os.homedir();
+    const tidy = (p: string) => (home && p.startsWith(home) ? '~' + p.slice(home.length) : p);
+    const when = (ms: number) => (ms ? new Date(ms).toISOString() : 'never');
+    const hostOf = (url: string) => {
+      try {
+        return new URL(url).host || 'set';
+      } catch {
+        return 'set';
+      }
+    };
+    const setting = (key: string) =>
+      new Promise<string>((resolve) =>
+        this.options.getSetting('settings', key, false, (s: Setting) => resolve(s.value || '')),
+      );
+
+    const choice = this.cliChoice;
+    const binary = this.dependencies?.getCliLocation();
+    const installed = !!binary && !!this.dependencies?.isCliInstalled();
+    const version = installed ? ` ${await this.cliVersion(binary)}` : ' (not installed)';
+    const remote = vscode.env.remoteName ? `, remote ${vscode.env.remoteName}` : '';
+    const lines = [
+      `Hackatime ${this.extension?.version ?? 'unknown'}`,
+      `CLI: ${cliName()}${version}${choice ? ` (${choice.reason})` : ''}`,
+      `Editor: ${vscode.env.appName} ${vscode.version}${remote}`,
+      `OS: ${os.platform()} ${os.release()} ${os.arch()}`,
+      `Rollout bucket: ${choice?.bucket ?? 'unknown'}`,
+    ];
+    if (binary) {
+      const fromPath = this.dependencies?.getCliLocationGlobal() ? ', from PATH' : '';
+      lines.push(`CLI path: ${tidy(binary)}${fromPath}`);
+    }
+    if (binary && installed) {
+      const options = {
+        ...Desktop.buildOptions(),
+        timeout: 5000,
+      } as child_process.ExecFileOptions;
+      const queued = await getOfflineCount(binary, options).catch(() => 'unknown');
+      lines.push(`Offline queue: ${queued}`);
+    }
+    const proxy = await setting('proxy');
+    lines.push(
+      `API URL: ${hostOf(await this.options.getApiUrl())}`,
+      `Proxy: ${proxy ? hostOf(proxy) : 'not set'}`,
+      `Debug logging: ${(await setting('debug')) === 'true' ? 'on' : 'off'}`,
+      `AI transcript sync: ${this.isAiTranscriptSyncEnabled() ? 'on' : 'off'}`,
+      `Extension disabled: ${this.disabled ? 'yes' : 'no'}`,
+      `Last heartbeat: ${when(this.lastHeartbeat)}`,
+      `Last sent to the cli: ${when(this.lastSent)}`,
+    );
+    return lines.join('\n') + '\n';
+  }
+
+  private cliVersion(binary: string): Promise<string> {
+    return new Promise((resolve) => {
+      try {
+        const options = { ...Desktop.buildOptions(), timeout: 5000 };
+        child_process.execFile(binary, ['--version'], options, (error, stdout, stderr) => {
+          const out = (String(stdout || '') + String(stderr || '')).trim();
+          resolve(error && !out ? 'unknown' : out);
+        });
+      } catch {
+        resolve('unknown');
+      }
+    });
+  }
+
   public openLogFile(): void {
     const path = this.options.getLogFile();
     if (path) {

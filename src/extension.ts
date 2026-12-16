@@ -6,6 +6,7 @@ import {
   COMMAND_API_URL,
   COMMAND_CONFIG_FILE,
   COMMAND_DASHBOARD,
+  COMMAND_COPY_DEBUG_INFO,
   COMMAND_DEBUG,
   COMMAND_DISABLE,
   COMMAND_TOGGLE_UNKNOWN_PROJECT_ALERTS,
@@ -103,6 +104,9 @@ export function activate(ctx: vscode.ExtensionContext) {
   ctx.subscriptions.push(
     vscode.commands.registerCommand(COMMAND_LOG_FILE, function () {
       hackatime.openLogFile();
+    }),
+    vscode.commands.registerCommand(COMMAND_COPY_DEBUG_INFO, function () {
+      hackatime.copyDebugInfo().catch((e) => vscode.window.showErrorMessage(String(e)));
     }),
   );
 

@@ -130,12 +130,20 @@
       {
         "command": "hackatime.ai_transcript_sync",
         "title": "Hackatime: AI Transcript Sync"
+      },
+      {
+        "command": "hackatime.copy_debug_info",
+        "title": "Hackatime: Copy Debug Information"
       }
     ],
     "menus": {
       "commandPalette": [
         {
           "command": "hackatime.ai_transcript_sync",
+          "when": "!isWeb"
+        },
+        {
+          "command": "hackatime.copy_debug_info",
           "when": "!isWeb"
         }
       ]

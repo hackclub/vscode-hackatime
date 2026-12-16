@@ -49,6 +49,7 @@ export const COMMAND_DEBUG = 'hackatime.debug';
 export const COMMAND_DISABLE = 'hackatime.disable';
 export const COMMAND_TOGGLE_UNKNOWN_PROJECT_ALERTS = 'hackatime.toggle_unknown_project_alerts';
 export const COMMAND_LOG_FILE = 'hackatime.log_file';
+export const COMMAND_COPY_DEBUG_INFO = 'hackatime.copy_debug_info';
 export const COMMAND_PROXY = 'hackatime.proxy';
 export const COMMAND_STATUS_BAR_CODING_ACTIVITY = 'hackatime.status_bar_coding_activity';
 export const COMMAND_STATUS_BAR_ENABLED = 'hackatime.status_bar_enabled';
