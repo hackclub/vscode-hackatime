@@ -76,6 +76,59 @@ suite('cli rollout', function () {
     assert.strictEqual(getCliFlavor(), 'hackatime');
   });
 
+  suite('beta notice', function () {
+    const vscode = require('vscode');
+    let shown, original;
+
+    setup(() => {
+      shown = [];
+      original = vscode.window.showInformationMessage;
+      vscode.window.showInformationMessage = async (message) => {
+        shown.push(message);
+        return undefined;
+      };
+    });
+    teardown(() => (vscode.window.showInformationMessage = original));
+
+    function hackatime(choice, stored = {}) {
+      const { Hackatime } = require('../out/src/wakatime');
+      const h = Object.create(Hackatime.prototype);
+      h.logger = { debug: () => {} };
+      h.cliChoice = choice;
+      h.options = {
+        getSetting: (_s, key, _i, cb) => cb({ key, value: stored[key] || '' }),
+        setSetting: (_s, key, value) => (stored[key] = value),
+      };
+      return h;
+    }
+
+    const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+    test('shows once to installs the rollout moved', async () => {
+      const stored = {};
+      const choice = pickCliFlavor('auto', 20, 5);
+      hackatime(choice, stored).useCliFlavor('hackatime');
+      await tick();
+      assert.strictEqual(shown.length, 1);
+      assert.match(shown[0], /#hackatime-cli/);
+      assert.strictEqual(stored.cli_beta_notice_shown, 'true');
+
+      hackatime(choice, stored).useCliFlavor('hackatime');
+      await tick();
+      assert.strictEqual(shown.length, 1);
+    });
+
+    test('stays quiet outside the rollout group', async () => {
+      hackatime(pickCliFlavor('auto', 20, 50)).useCliFlavor('wakatime');
+      hackatime(pickCliFlavor('hackatime', undefined, 50)).useCliFlavor('hackatime');
+      // picked wakatime-cli but fell back to hackatime-cli
+      hackatime(pickCliFlavor('auto', 20, 50)).useCliFlavor('hackatime');
+      hackatime(pickCliFlavor('auto', 20, 5)).useCliFlavor('wakatime');
+      await tick();
+      assert.deepStrictEqual(shown, []);
+    });
+  });
+
   suite('fetching the percent', function () {
     let server, url, reply;
 

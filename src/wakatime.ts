@@ -12,6 +12,8 @@ import {
   HACKATIME_OAUTH_BASE_URL,
   AI_RECENT_PASTES_TIME_MS,
   ALLOWED_SCHEMES,
+  CLI_BETA_CHANNEL_URL,
+  CLI_BETA_NOTICE,
   CLI_PROBE_TIMEOUT_MS,
   COMMAND_DASHBOARD,
   Heartbeat,
@@ -165,6 +167,25 @@ export class Hackatime {
     }
     setCliFlavor(flavor);
     this.logger.debug(`Using ${cliName(flavor)} (${this.cliChoice?.reason ?? 'default'})`);
+    const choice = this.cliChoice;
+    if (flavor === 'hackatime' && choice?.percent !== undefined && choice.bucket < choice.percent) {
+      this.showCliBetaNotice();
+    }
+  }
+
+  // once per install, for people the rollout moved to hackatime-cli
+  private showCliBetaNotice(): void {
+    this.options.getSetting('internal', 'cli_beta_notice_shown', true, async (shown: Setting) => {
+      if (shown.value === 'true') return;
+      this.options.setSetting('internal', 'cli_beta_notice_shown', 'true', true);
+      const choice = await vscode.window.showInformationMessage(
+        CLI_BETA_NOTICE,
+        'Open #hackatime-cli',
+      );
+      if (choice === 'Open #hackatime-cli') {
+        vscode.env.openExternal(vscode.Uri.parse(CLI_BETA_CHANNEL_URL));
+      }
+    });
   }
 
   private initializeWithCli(): void {

@@ -35,6 +35,9 @@ export const COMMON_AI_EXTENSIONS: AIExtension[] = [
 
 export const HACKATIME_CLIENT_ID = 'd6TwlKUqYWgJSDzROv9v45eFArFhnNmuWVtlTHO5z3s';
 export const HACKATIME_OAUTH_BASE_URL = 'https://hackatime.hackclub.com';
+export const CLI_BETA_CHANNEL_URL = 'https://hackclub.slack.com/archives/C0CT7UPPJ4V';
+export const CLI_BETA_NOTICE =
+  "You're in the hackatime-cli beta. It should make your time tracking more accurate and reliable. Please report any issues in #hackatime-cli on Slack.";
 // must match the redirect uri registered for the client id above
 export const OAUTH_CALLBACK_PORT = 54321;
 // how long the login callback server waits for the browser before giving up
