@@ -66,7 +66,7 @@ jobs:
   marketplace:
     name: Publish to the VS Code Marketplace
     needs: package
-    runs-on: depot-ubuntu-24.04
+    runs-on: ubuntu-latest
     # must match the environment in the Marketplace trusted publishing policy
     environment: release
     permissions:
