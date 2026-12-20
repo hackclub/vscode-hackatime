@@ -37,6 +37,18 @@ import {
 } from './cli-rollout';
 import { Dependencies } from './dependencies';
 import { Desktop } from './desktop';
+import {
+  AI_HEARTBEAT_SOURCE,
+  EDIT_HISTORY_FOLDER,
+  EditCounter,
+  EditHistory,
+  HEARTBEAT_SOURCE,
+  localHistoryHome,
+  MAX_SNAPSHOT_BYTES,
+  RECEIPT_INTERVAL_MS,
+  requestReceipt,
+  SAVE_SOURCE,
+} from './edit-history';
 import { findGitRoot, isTooBroadGitRoot } from './git-root';
 import { Logger } from './logger';
 import { discardOfflineQueue, getOfflineCount, getOfflineTimes } from './offline-queue';
@@ -102,16 +114,70 @@ export class Hackatime {
   private eventListenerVersion = 0;
 
   private pendingGitRepoPrompt?: string = undefined;
+  private editHistory?: EditHistory;
+  private editCounter = new EditCounter();
+  private receiptTimer?: NodeJS.Timeout;
 
   constructor(private readonly context: vscode.ExtensionContext, logger: Logger) {
     this.extensionPath = context.extensionPath;
     this.logger = logger;
     this.setResourcesLocation();
     this.options = new Options(logger, this.resourcesLocation);
+    if (context.globalStorageUri?.scheme === 'file') {
+      this.editHistory = new EditHistory(
+        path.join(localHistoryHome(context.globalStorageUri.fsPath), EDIT_HISTORY_FOLDER),
+      );
+    }
   }
 
   public initialize(): void {
+    this.pruneEditHistory();
+    if (this.editHistory) {
+      this.receiptTimer = setInterval(() => this.sendEditHistoryReceipt(), RECEIPT_INTERVAL_MS);
+    }
     this.resolveCliFlavor(() => this.initializeWithCli());
+  }
+
+  private pruneEditHistory(): void {
+    const key = 'hackatime.editHistoryPrunedAt';
+    const last = this.context.globalState?.get<number>(key) ?? 0;
+    if (!this.editHistory || Date.now() - last < 24 * 60 * 60 * 1000) return;
+    this.context.globalState?.update(key, Date.now());
+    this.editHistory
+      .prune(Date.now(), (e) => this.logger.debugException(e))
+      .catch((e) => this.logger.debugException(e));
+  }
+
+  private async sendEditHistoryReceipt(timeoutMs?: number): Promise<void> {
+    if (!this.editHistory) return;
+    try {
+      const apiUrl = await this.options.getApiUrl();
+      if (new URL(apiUrl).origin !== HACKATIME_OAUTH_BASE_URL) return;
+      const apiKey = await this.options.getApiKey();
+      if (Utils.apiKeyInvalid(apiKey)) return;
+      await this.editHistory.sendReceipt((root, install) =>
+        requestReceipt(apiKey, root, install, undefined, timeoutMs),
+      );
+    } catch (e) {
+      this.logger.debugException(e);
+    }
+  }
+
+  private snapshotDocument(doc: vscode.TextDocument, source: string, focused?: boolean): void {
+    if (!this.editHistory || doc.isUntitled) return;
+    const key = doc.uri.toString();
+    const activity = this.editCounter.take(key);
+    if (doc.uri.scheme !== 'file' && !Utils.isRemoteUri(doc.uri)) return;
+    if (this.requiresLocalActivity(doc)) return;
+    const end = doc.lineAt(doc.lineCount - 1).range.end;
+    if (doc.offsetAt(end) > MAX_SNAPSHOT_BYTES) return;
+    this.pruneEditHistory();
+    this.editHistory
+      .snapshot(key, path.posix.extname(doc.uri.path), doc.getText(), source, {
+        ...activity,
+        ...(focused === undefined ? {} : { focused }),
+      })
+      .catch((e) => this.logger.debugException(e));
   }
 
   // which cli this window uses, picked once per start so it never changes mid session. a
@@ -218,7 +284,8 @@ export class Hackatime {
     });
   }
 
-  public dispose() {
+  public dispose(): Promise<void> {
+    clearInterval(this.receiptTimer);
     this.eventListenerVersion++;
     if (this.syncAIHeartbeatsDebounce) {
       clearTimeout(this.syncAIHeartbeatsDebounce);
@@ -230,6 +297,7 @@ export class Hackatime {
     this.statusBarTeamYou?.dispose();
     this.statusBarTeamOther?.dispose();
     this.disposable?.dispose();
+    return this.sendEditHistoryReceipt(3000);
   }
 
   private setResourcesLocation() {
@@ -1125,6 +1193,12 @@ export class Hackatime {
       }
     }
     this.logger.debug('onChangeTextDocument');
+    if (!shared && this.editHistory)
+      this.editCounter.record(
+        e.document.uri.toString(),
+        e.contentChanges,
+        e.reason === vscode.TextDocumentChangeReason.Undo,
+      );
 
     if (e.contentChanges.find((v) => v.text.length === 1)) {
       const file = Utils.getFocusedFile(e.document);
@@ -1261,6 +1335,7 @@ export class Hackatime {
     // a shared save does not establish that this participant was active.
     if (e && this.requiresLocalActivity(e)) return;
     this.logger.debug('onSave');
+    if (e) this.snapshotDocument(e, SAVE_SOURCE);
 
     const file = Utils.getFocusedFile(e);
     if (file) {
@@ -1416,6 +1491,12 @@ export class Hackatime {
     isDebugging: boolean,
     isAICoding: boolean,
   ): Promise<void> {
+    if (!isWrite)
+      this.snapshotDocument(
+        doc,
+        isAICoding ? AI_HEARTBEAT_SOURCE : HEARTBEAT_SOURCE,
+        vscode.window.state.focused,
+      );
     if (!this.dependencies.isCliInstalled()) return;
 
     const file = Utils.getFocusedFile(doc);
