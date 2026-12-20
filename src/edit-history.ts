@@ -5,6 +5,8 @@ import * as path from 'path';
 export const EDIT_HISTORY_FOLDER = 'hackatime';
 export const RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 export const MAX_SNAPSHOT_BYTES = 400 * 1024;
+export const MAX_HISTORY_BYTES = 3 * 1024 * 1024 * 1024;
+export const PATCH_SUFFIX = '.patch';
 export const SAVE_SOURCE = 'Hackatime: save';
 export const HEARTBEAT_SOURCE = 'Hackatime: heartbeat';
 export const AI_HEARTBEAT_SOURCE = 'Hackatime: AI coding heartbeat';
@@ -23,6 +25,8 @@ const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 10_000;
 const ID_PATTERN = /^hk[0-9a-z]+[A-Za-z0-9]{4}(\.[^\\/]*)?$/;
 const TMP_PATTERN = /^entries\.json\.\d+\.\d+(\.[a-z0-9]+)?\.tmp$/;
+const CAP_TARGET = 0.9;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface EditActivity {
   edits: number;
@@ -161,6 +165,163 @@ export async function requestReceipt(
   return { payload: body.payload, signature: body.signature };
 }
 
+export type PatchHunk = [start: number, end: number, text: string];
+
+export interface ReversePatch {
+  base: string;
+  hunks: PatchHunk[];
+}
+
+const MAX_DIFF_STEPS = 500;
+
+const splitLines = (text: string): string[] => text.match(/[^\n]*\n|[^\n]+/g) ?? [];
+
+function matchingLines(a: number[], b: number[]): [number, number][] | undefined {
+  const n = a.length;
+  const m = b.length;
+  const max = Math.min(n + m, MAX_DIFF_STEPS);
+  const offset = max + 1;
+  const v = new Int32Array(2 * max + 3);
+  const trace: Int32Array[] = [];
+  for (let d = 0; d <= max; d++) {
+    trace.push(v.slice());
+    for (let k = -d; k <= d; k += 2) {
+      let x =
+        k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])
+          ? v[offset + k + 1]
+          : v[offset + k - 1] + 1;
+      let y = x - k;
+      while (x < n && y < m && a[x] === b[y]) {
+        x++;
+        y++;
+      }
+      v[offset + k] = x;
+      if (x < n || y < m) continue;
+      const pairs: [number, number][] = [];
+      let px = n;
+      let py = m;
+      for (let step = d; step > 0; step--) {
+        const before = trace[step];
+        const kk = px - py;
+        const prev =
+          kk === -step || (kk !== step && before[offset + kk - 1] < before[offset + kk + 1])
+            ? kk + 1
+            : kk - 1;
+        const prevX = before[offset + prev];
+        const prevY = prevX - prev;
+        while (px > prevX && py > prevY) pairs.push([--px, --py]);
+        px = prevX;
+        py = prevY;
+      }
+      while (px > 0 && py > 0) pairs.push([--px, --py]);
+      return pairs.reverse();
+    }
+  }
+  return undefined;
+}
+
+export function reversePatch(newer: string, older: string, base: string): ReversePatch {
+  const a = splitLines(newer);
+  const b = splitLines(older);
+  const ids = new Map<string, number>();
+  const id = (line: string) => {
+    let found = ids.get(line);
+    if (found === undefined) ids.set(line, (found = ids.size));
+    return found;
+  };
+  const offsets = [0];
+  for (const line of a) offsets.push(offsets[offsets.length - 1] + line.length);
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (
+    tail < a.length - head &&
+    tail < b.length - head &&
+    a[a.length - 1 - tail] === b[b.length - 1 - tail]
+  )
+    tail++;
+  const middleA = a.slice(head, a.length - tail).map(id);
+  const middleB = b.slice(head, b.length - tail).map(id);
+  const pairs = (matchingLines(middleA, middleB) ?? []).map(
+    ([x, y]) => [x + head, y + head] as [number, number],
+  );
+  pairs.push([a.length - tail, b.length - tail]);
+  const hunks: PatchHunk[] = [];
+  let x = head;
+  let y = head;
+  for (const [nextX, nextY] of pairs) {
+    if (nextX > x || nextY > y) {
+      hunks.push([offsets[x], offsets[nextX], b.slice(y, nextY).join('')]);
+    }
+    x = nextX + 1;
+    y = nextY + 1;
+  }
+  return { base, hunks };
+}
+
+export function applyPatch(newer: string, patch: ReversePatch): string | undefined {
+  if (!Array.isArray(patch.hunks)) return undefined;
+  let out = '';
+  let at = 0;
+  for (const hunk of patch.hunks) {
+    if (!Array.isArray(hunk)) return undefined;
+    const [start, end, text] = hunk;
+    if (
+      !Number.isInteger(start) ||
+      !Number.isInteger(end) ||
+      start < at ||
+      end < start ||
+      end > newer.length ||
+      typeof text !== 'string'
+    )
+      return undefined;
+    out += newer.slice(at, start) + text;
+    at = end;
+  }
+  return out + newer.slice(at);
+}
+
+function parsePatch(text: string | undefined): ReversePatch | undefined {
+  if (text === undefined) return undefined;
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value.base === 'string' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function readCopy(
+  folder: string,
+  entries: EditHistoryEntry[],
+  id: string,
+): Promise<string | undefined> {
+  const position = new Map(entries.map((entry, index) => [entry.id, index]));
+  const chain: ReversePatch[] = [];
+  let current = id;
+  for (;;) {
+    const full = await fs.promises
+      .readFile(path.join(folder, current), 'utf8')
+      .catch(() => undefined);
+    if (full !== undefined) {
+      let text: string | undefined = full;
+      for (let i = chain.length - 1; i >= 0 && text !== undefined; i--)
+        text = applyPatch(text, chain[i]!);
+      return text;
+    }
+    const patch = parsePatch(
+      await fs.promises
+        .readFile(path.join(folder, current + PATCH_SUFFIX), 'utf8')
+        .catch(() => undefined),
+    );
+    if (!patch || (position.get(patch.base) ?? -1) <= (position.get(current) ?? Infinity)) {
+      return undefined;
+    }
+    chain.push(patch);
+    current = patch.base;
+  }
+}
+
 const isEntry = (value: unknown): value is EditHistoryEntry => {
   if (!value || typeof value !== 'object') return false;
   const entry = value as EditHistoryEntry;
@@ -267,18 +428,16 @@ export class EditHistory {
     return this.enqueue(folder, async () => {
       await withFolderLock(folder, true, async () => {
         const existing = await readEntries(folder);
-        const entries = await this.dropExpired(folder, existing?.entries ?? [], now);
+        const entries = await this.dropExpired(folder, existing?.entries ?? [], now - RETENTION_MS);
         const last = entries[entries.length - 1];
-        if (last?.source === source && activity.edits === 0) {
-          const previous = await fs.promises
-            .readFile(path.join(folder, last.id), 'utf8')
-            .catch(() => undefined);
-          if (previous === content) {
-            if (entries.length !== existing?.entries.length) {
-              await writeEntries(folder, { version: 1, resource, entries });
-            }
-            return;
+        const previous = last
+          ? await fs.promises.readFile(path.join(folder, last.id), 'utf8').catch(() => undefined)
+          : undefined;
+        if (last?.source === source && activity.edits === 0 && previous === content) {
+          if (entries.length !== existing?.entries.length) {
+            await writeEntries(folder, { version: 1, resource, entries });
           }
+          return;
         }
         const id = newId(now, extension);
         await fs.promises.writeFile(path.join(folder, id), content, 'utf8');
@@ -298,8 +457,38 @@ export class EditHistory {
         entries.push(entry);
         await writeEntries(folder, { version: 1, resource, entries });
         this.pending.set(path.basename(folder), entry.hash);
+        if (last && previous !== undefined) {
+          await this.shrink(folder, entries, last, previous, content, id);
+        }
       });
     });
+  }
+
+  private async shrink(
+    folder: string,
+    entries: EditHistoryEntry[],
+    older: EditHistoryEntry,
+    olderText: string,
+    newerText: string,
+    newerId: string,
+  ): Promise<void> {
+    const before = entries[entries.length - 3];
+    if (!before || Math.floor(before.timestamp / DAY_MS) !== Math.floor(older.timestamp / DAY_MS)) {
+      return;
+    }
+    const stored = Buffer.from(newerText, 'utf8').toString('utf8');
+    const patch = JSON.stringify(reversePatch(stored, olderText, newerId));
+    if (Buffer.byteLength(patch, 'utf8') * 2 >= Buffer.byteLength(olderText, 'utf8')) return;
+    const target = path.join(folder, older.id + PATCH_SUFFIX);
+    const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
+    await fs.promises.writeFile(tmp, patch, 'utf8');
+    try {
+      await fs.promises.rename(tmp, target);
+    } catch (e) {
+      await unlinkQuietly(tmp);
+      throw e;
+    }
+    await unlinkQuietly(path.join(folder, older.id));
   }
 
   public async installId(): Promise<string> {
@@ -383,22 +572,64 @@ export class EditHistory {
     return true;
   }
 
-  public async prune(now: number = Date.now(), onError?: (e: unknown) => void): Promise<void> {
+  public async prune(
+    now: number = Date.now(),
+    onError?: (e: unknown) => void,
+    cap: number = MAX_HISTORY_BYTES,
+  ): Promise<void> {
     let folders: string[];
     try {
       folders = await fs.promises.readdir(this.root);
     } catch {
       return;
     }
+    folders = folders.filter((name) => name !== RECEIPTS_DIR);
+    let cutoff = now - RETENTION_MS;
+    try {
+      cutoff = Math.max(cutoff, await this.capCutoff(folders, cap));
+    } catch (e) {
+      onError?.(e);
+    }
     for (const name of folders) {
-      if (name === RECEIPTS_DIR) continue;
       const folder = path.join(this.root, name);
       await this.enqueue(folder, async () => {
-        const empty = await withFolderLock(folder, false, () => this.pruneFolder(folder, now));
+        const empty = await withFolderLock(folder, false, () =>
+          this.pruneFolder(folder, now, cutoff),
+        );
         if (empty) await fs.promises.rmdir(folder).catch(() => undefined);
       }).catch((e) => onError?.(e));
     }
     await this.pruneReceipts(now).catch((e) => onError?.(e));
+  }
+
+  private async capCutoff(folders: string[], cap: number): Promise<number> {
+    const copies: { time: number; bytes: number }[] = [];
+    let total = 0;
+    for (const name of folders) {
+      const folder = path.join(this.root, name);
+      const files = await fs.promises.readdir(folder).catch(() => [] as string[]);
+      const sizes = new Map<string, number>();
+      for (const file of files) {
+        const stat = await fs.promises.stat(path.join(folder, file)).catch(() => undefined);
+        if (!stat?.isFile()) continue;
+        sizes.set(file, stat.size);
+        total += stat.size;
+      }
+      for (const entry of (await readEntries(folder))?.entries ?? []) {
+        copies.push({
+          time: entry.timestamp,
+          bytes: (sizes.get(entry.id) ?? 0) + (sizes.get(entry.id + PATCH_SUFFIX) ?? 0),
+        });
+      }
+    }
+    if (total <= cap) return -Infinity;
+    copies.sort((a, b) => a.time - b.time);
+    let excess = total - cap * CAP_TARGET;
+    for (const copy of copies) {
+      excess -= copy.bytes;
+      if (excess <= 0) return copy.time + 1;
+    }
+    return Infinity;
   }
 
   private async pruneReceipts(now: number): Promise<void> {
@@ -433,10 +664,10 @@ export class EditHistory {
     });
   }
 
-  private async pruneFolder(folder: string, now: number): Promise<boolean> {
+  private async pruneFolder(folder: string, now: number, cutoff: number): Promise<boolean> {
     const existing = await readEntries(folder);
-    const entries = existing ? await this.dropExpired(folder, existing.entries, now) : [];
-    const listed = new Set(entries.map((entry) => entry.id));
+    const entries = existing ? await this.dropExpired(folder, existing.entries, cutoff) : [];
+    const listed = new Set(entries.flatMap((entry) => [entry.id, entry.id + PATCH_SUFFIX]));
     let names: string[];
     try {
       names = await fs.promises.readdir(folder);
@@ -462,13 +693,16 @@ export class EditHistory {
   private async dropExpired(
     folder: string,
     entries: EditHistoryEntry[],
-    now: number,
+    cutoff: number,
   ): Promise<EditHistoryEntry[]> {
-    const cutoff = now - RETENTION_MS;
     const kept: EditHistoryEntry[] = [];
     for (const entry of entries) {
-      if (entry.timestamp >= cutoff) kept.push(entry);
-      else await unlinkQuietly(path.join(folder, entry.id));
+      if (entry.timestamp >= cutoff) {
+        kept.push(entry);
+        continue;
+      }
+      await unlinkQuietly(path.join(folder, entry.id));
+      await unlinkQuietly(path.join(folder, entry.id + PATCH_SUFFIX));
     }
     return kept;
   }

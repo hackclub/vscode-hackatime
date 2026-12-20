@@ -17,9 +17,36 @@ const {
   localHistoryHome,
   RETENTION_MS,
   MAX_SNAPSHOT_BYTES,
+  PATCH_SUFFIX,
+  readCopy,
 } = require('../out/src/edit-history');
 
 const DAY = 24 * 60 * 60 * 1000;
+
+function editor(seed) {
+  let state = seed;
+  const rnd = () => (state = (state * 16807) % 2147483647) / 2147483647;
+  const pieces = ['const ', 'let x = ', '😀 ', 'ñandú ', '\r\n', '\n', '\t', '}', '𝄞', 'é'];
+  let text = Array.from({ length: 200 }, (_, i) => `line ${i} ${pieces[i % pieces.length]}`).join(
+    '\n',
+  );
+  return () => {
+    for (let n = 1 + Math.floor(rnd() * 3); n > 0; n--) {
+      const at = Math.floor(rnd() * text.length);
+      const cut = rnd() < 0.3 ? Math.floor(rnd() * 40) : 0;
+      const add =
+        rnd() < 0.8
+          ? pieces[Math.floor(rnd() * pieces.length)].repeat(1 + Math.floor(rnd() * 3))
+          : '';
+      text = text.slice(0, at) + add + text.slice(at + cut);
+    }
+    return text;
+  };
+}
+
+const onDisk = (text) => Buffer.from(text, 'utf8').toString('utf8');
+const folderBytes = (folder) =>
+  fs.readdirSync(folder).reduce((n, name) => n + fs.statSync(path.join(folder, name)).size, 0);
 const resource = 'file:///Users/ana/proj/src/main.ts';
 
 function listing(root, res = resource) {
@@ -600,6 +627,109 @@ suite('edit history', () => {
     assert.deepStrictEqual(
       fs.readFileSync(path.join(dir, 'requests.jsonl'), 'utf8'),
       `${line(now - DAY)}\n`,
+    );
+  });
+
+  test('keeps the newest copy in full and rebuilds every older one exactly from patches', async () => {
+    const history = new EditHistory(root);
+    const next = editor(7);
+    const start = Date.UTC(2026, 11, 20, 9) - DAY;
+    const written = [];
+    for (let i = 0; i < 150; i++) {
+      const text = next();
+      const at = start + i * 20 * 60 * 1000;
+      await history.snapshot(
+        resource,
+        '.ts',
+        text,
+        'Hackatime: save',
+        { ...emptyActivity(), edits: 1 },
+        at,
+      );
+      written.push(onDisk(text));
+    }
+    const { folder, file } = listing(root);
+    assert.strictEqual(file.entries.length, written.length);
+    for (const [i, entry] of file.entries.entries()) {
+      const text = await readCopy(folder, file.entries, entry.id);
+      assert.strictEqual(text, written[i], `copy ${i} differs`);
+      assert.strictEqual(entry.sha256, crypto.createHash('sha256').update(text).digest('hex'));
+    }
+    const full = file.entries.filter((entry) => fs.existsSync(path.join(folder, entry.id)));
+    const days = new Set(file.entries.map((entry) => Math.floor(entry.timestamp / DAY)));
+    assert.strictEqual(full.length, days.size + 1);
+    for (const day of days) {
+      const first = file.entries.find((entry) => Math.floor(entry.timestamp / DAY) === day);
+      assert.ok(full.includes(first), 'the first copy of each day stays in full');
+    }
+    assert.ok(full.includes(file.entries.at(-1)));
+    const plain = written.reduce((n, text) => n + Buffer.byteLength(text), 0);
+    const copies = folderBytes(folder) - fs.statSync(path.join(folder, 'entries.json')).size;
+    assert.ok(copies * 10 < plain, `${copies} of ${plain} bytes`);
+  });
+
+  test('pruning old copies leaves every newer copy readable', async () => {
+    const history = new EditHistory(root);
+    const next = editor(11);
+    const now = Date.now();
+    const written = [];
+    for (let i = 0; i < 40; i++) {
+      const text = next();
+      const at = now - RETENTION_MS - 20 * 60 * 1000 + i * 60 * 1000;
+      await history.snapshot(
+        resource,
+        '.ts',
+        text,
+        'Hackatime: save',
+        { ...emptyActivity(), edits: 1 },
+        at,
+      );
+      written.push({ at, text: onDisk(text) });
+    }
+    await history.prune(now);
+    const { folder, file } = listing(root);
+    const kept = written.filter((copy) => copy.at >= now - RETENTION_MS);
+    assert.strictEqual(file.entries.length, kept.length);
+    for (const [i, entry] of file.entries.entries()) {
+      assert.strictEqual(await readCopy(folder, file.entries, entry.id), kept[i].text);
+    }
+    const names = new Set(file.entries.flatMap((e) => [e.id, e.id + PATCH_SUFFIX]));
+    assert.deepStrictEqual(
+      fs.readdirSync(folder).filter((name) => name !== 'entries.json' && !names.has(name)),
+      [],
+    );
+  });
+
+  test('over the size cap, the oldest copies across all files go first', async () => {
+    const history = new EditHistory(root);
+    const now = Date.now();
+    const files = ['a', 'b', 'c'].map((name) => `file:///Users/ana/proj/${name}.ts`);
+    for (let i = 0; i < 30; i++) {
+      const res = files[i % 3];
+      await history.snapshot(
+        res,
+        '.ts',
+        `${i}`.repeat(4000),
+        'Hackatime: save',
+        undefined,
+        now - DAY + i * 1000,
+      );
+    }
+    const total = () =>
+      files.reduce((n, res) => {
+        const folder = path.join(root, historyFolderName(res));
+        return fs.existsSync(folder) ? n + folderBytes(folder) : n;
+      }, 0);
+    const before = total();
+    const cap = Math.floor(before / 2);
+    await history.prune(now, undefined, cap);
+    assert.ok(total() <= cap, `${total()} > ${cap}`);
+    const times = files.flatMap((res) => listing(root, res).file.entries.map((e) => e.timestamp));
+    const oldest = Math.min(...times);
+    assert.ok(times.length < 30 && times.length > 0);
+    assert.deepStrictEqual(
+      times.sort((a, b) => a - b),
+      Array.from({ length: 30 }, (_, i) => now - DAY + i * 1000).filter((t) => t >= oldest),
     );
   });
 });
