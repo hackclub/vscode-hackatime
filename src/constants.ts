@@ -127,6 +127,9 @@ export interface AIExtension {
   extensionIds: string[];
 }
 
+// extensions shared by several languages, which the cli tells apart by the file's content
+export const AMBIGUOUS_EXTENSIONS = ['.fs', '.gd', '.h', '.m', '.pl', '.v'];
+
 export const ALLOWED_SCHEMES = [
   'file',
   'vscode-chat-code-block',

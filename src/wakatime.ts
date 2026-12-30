@@ -12,6 +12,7 @@ import {
   HACKATIME_OAUTH_BASE_URL,
   AI_RECENT_PASTES_TIME_MS,
   ALLOWED_SCHEMES,
+  AMBIGUOUS_EXTENSIONS,
   CLI_BETA_CHANNEL_URL,
   CLI_BETA_NOTICE,
   CLI_PROBE_TIMEOUT_MS,
@@ -1235,7 +1236,7 @@ export class Hackatime {
       if (project) heartbeat.alternate_project = project;
       const folder = this.getProjectFolder(doc.uri);
       if (folder) heartbeat.project_folder = folder;
-      if (doc.isUntitled) heartbeat.is_unsaved_entity = true;
+      if (doc.isUntitled || Utils.isVirtualFsUri(doc.uri)) heartbeat.is_unsaved_entity = true;
     } else {
       heartbeat.entity_type = 'app';
       const wsf = vscode.workspace.workspaceFolders?.[0];
@@ -1467,15 +1468,17 @@ export class Hackatime {
       this.logger.debugException(e),
     );
 
-    // the cli skips entities that aren't on disk, so give it a copy of the content
+    // the cli skips files that aren't on disk unless they're marked as unsaved
+    if (Utils.isVirtualFsUri(doc.uri)) heartbeat.is_unsaved_entity = true;
+
+    const extension = path.extname(doc.uri.path);
     if (
       Utils.isRemoteUri(doc.uri) ||
       Utils.isLiveShareUri(doc.uri) ||
-      Utils.isVirtualFsUri(doc.uri)
+      (Utils.isVirtualFsUri(doc.uri) && AMBIGUOUS_EXTENSIONS.includes(extension.toLowerCase()))
     ) {
       try {
-        // the cli detects the language from the local file's extension
-        const suffix = Utils.isRemoteUri(doc.uri) ? '' : path.extname(doc.uri.path);
+        const suffix = Utils.isRemoteUri(doc.uri) ? '' : extension;
         const tmpFile = path.join(
           os.tmpdir(),
           `hackatime-${Date.now()}-${Math.random().toString(36).slice(2)}${suffix}`,

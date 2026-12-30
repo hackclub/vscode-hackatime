@@ -38,20 +38,9 @@ suite('Remote Repositories support (extension host)', () => {
     registrations.forEach((registration) => registration.dispose());
   });
 
-  test('heartbeats carry the file content and never ask to initialise a git repo', async () => {
-    const document = await vscode.workspace.openTextDocument(
-      vscode.Uri.parse('vscode-vfs://github/hackclub/hackatime/README.md'),
-    );
-    await vscode.window.showTextDocument(document);
-    assert.ok(ALLOWED_SCHEMES.includes('vscode-vfs'), 'vscode-vfs is missing from ALLOWED_SCHEMES');
-
-    const prompts = [];
-    const { showInformationMessage, showWarningMessage } = vscode.window;
-    vscode.window.showInformationMessage = async (message) => prompts.push(message);
-    vscode.window.showWarningMessage = async (message) => prompts.push(message);
-
+  function createHarness() {
     const harness = Object.create(Hackatime.prototype);
-    Object.assign(harness, {
+    return Object.assign(harness, {
       dependencies: { isCliInstalled: () => true },
       logger: {
         debug: () => {},
@@ -67,17 +56,29 @@ suite('Remote Repositories support (extension host)', () => {
       lastCodeReviewing: false,
       sendHeartbeatsIfNecessary: async () => {},
     });
+  }
 
+  async function heartbeatFor(harness, document) {
+    const position = new vscode.Position(0, 0);
+    await harness.appendHeartbeat(document, Date.now(), position, true, false, false, false);
+    return harness.heartbeats.pop();
+  }
+
+  test('heartbeats need no local copy and never ask to initialise a git repo', async () => {
+    const document = await vscode.workspace.openTextDocument(
+      vscode.Uri.parse('vscode-vfs://github/hackclub/hackatime/Dockerfile'),
+    );
+    await vscode.window.showTextDocument(document);
+    assert.ok(ALLOWED_SCHEMES.includes('vscode-vfs'), 'vscode-vfs is missing from ALLOWED_SCHEMES');
+
+    const prompts = [];
+    const { showInformationMessage, showWarningMessage } = vscode.window;
+    vscode.window.showInformationMessage = async (message) => prompts.push(message);
+    vscode.window.showWarningMessage = async (message) => prompts.push(message);
+
+    let heartbeat;
     try {
-      await harness.appendHeartbeat(
-        document,
-        Date.now(),
-        new vscode.Position(0, 0),
-        true,
-        false,
-        false,
-        false,
-      );
+      heartbeat = await heartbeatFor(createHarness(), document);
       // the git prompt isn't awaited by appendHeartbeat
       await new Promise((resolve) => setTimeout(resolve, 50));
     } finally {
@@ -86,18 +87,19 @@ suite('Remote Repositories support (extension host)', () => {
     }
 
     assert.deepStrictEqual(prompts, []);
-    assert.strictEqual(harness.heartbeats.length, 1);
-    const heartbeat = harness.heartbeats[0];
     assert.strictEqual(heartbeat.entity, document.fileName);
-    assert.ok(
-      !heartbeat.project_folder,
-      `unexpected local project_folder: ${heartbeat.project_folder}`,
+    assert.strictEqual(heartbeat.is_unsaved_entity, true);
+    assert.strictEqual(heartbeat.local_file, undefined);
+    assert.strictEqual(heartbeat.project_folder, undefined);
+  });
+
+  test('files with an ambiguous extension carry their content', async () => {
+    const document = await vscode.workspace.openTextDocument(
+      vscode.Uri.parse('vscode-vfs://github/hackclub/hackatime/main.h'),
     );
-    assert.ok(heartbeat.local_file, 'remote repository content was not copied to local_file');
-    assert.ok(
-      heartbeat.local_file.endsWith('.md'),
-      `local_file lost its extension: ${heartbeat.local_file}`,
-    );
+    const heartbeat = await heartbeatFor(createHarness(), document);
+    assert.strictEqual(heartbeat.is_unsaved_entity, true);
+    assert.ok(heartbeat.local_file.endsWith('.h'), `wrong extension: ${heartbeat.local_file}`);
     assert.strictEqual(fs.readFileSync(heartbeat.local_file, 'utf8'), content);
     fs.unlinkSync(heartbeat.local_file);
   });
