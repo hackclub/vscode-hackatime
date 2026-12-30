@@ -1480,9 +1480,7 @@ export class Hackatime {
           os.tmpdir(),
           `hackatime-${Date.now()}-${Math.random().toString(36).slice(2)}${suffix}`,
         );
-        await fs.promises.writeFile(tmpFile, doc.getText(), {
-          encoding: doc.encoding as BufferEncoding,
-        });
+        await fs.promises.writeFile(tmpFile, doc.getText(), 'utf8');
         heartbeat.local_file = tmpFile;
         if (!Utils.isLiveShareUri(doc.uri)) heartbeat.entity = doc.fileName;
       } catch (e) {
