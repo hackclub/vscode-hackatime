@@ -1,6 +1,15 @@
 
 # Changelog
 
+## 30.2.2009 (2026-12-30)
+
+- Based on upstream vscode-wakatime v30.2.1.
+- Track time in repos opened with VS Code's Remote Repositories.
+- Don't show the "No Git repository was found" message for projects that aren't on your computer.
+- Fix Live Share files not being tracked when they use some encodings, like Windows-1252.
+- hackatime-cli is now used on 50% of installs.
+- Bump dependencies.
+
 ## 30.2.2008 (2026-12-16)
 
 - Based on upstream vscode-wakatime v30.2.1.
