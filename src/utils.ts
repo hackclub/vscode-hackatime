@@ -143,6 +143,12 @@ export class Utils {
     return uri.scheme === 'vsls' || uri.scheme === 'vsls-scc';
   }
 
+  // remote repositories (github and azure repos) open files straight from the host,
+  // with nothing on this machine's disk.
+  public static isVirtualFsUri(uri: vscode.Uri): boolean {
+    return uri.scheme === 'vscode-vfs';
+  }
+
   public static apiUrlToDashboardUrl(url: string): string {
     url = url
       .replace('://api.', '://')

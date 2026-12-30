@@ -12,6 +12,7 @@ import {
   HACKATIME_OAUTH_BASE_URL,
   AI_RECENT_PASTES_TIME_MS,
   ALLOWED_SCHEMES,
+  AMBIGUOUS_EXTENSIONS,
   CLI_BETA_CHANNEL_URL,
   CLI_BETA_NOTICE,
   CLI_PROBE_TIMEOUT_MS,
@@ -1235,13 +1236,14 @@ export class Hackatime {
       if (project) heartbeat.alternate_project = project;
       const folder = this.getProjectFolder(doc.uri);
       if (folder) heartbeat.project_folder = folder;
-      if (doc.isUntitled) heartbeat.is_unsaved_entity = true;
+      if (doc.isUntitled || Utils.isVirtualFsUri(doc.uri)) heartbeat.is_unsaved_entity = true;
     } else {
       heartbeat.entity_type = 'app';
       const wsf = vscode.workspace.workspaceFolders?.[0];
       if (wsf) {
         heartbeat.alternate_project = wsf.name;
-        heartbeat.project_folder = wsf.uri.fsPath;
+        const folder = this.getProjectFolder(wsf.uri);
+        if (folder) heartbeat.project_folder = folder;
       }
     }
 
@@ -1467,16 +1469,22 @@ export class Hackatime {
       this.logger.debugException(e),
     );
 
-    if (Utils.isRemoteUri(doc.uri) || Utils.isLiveShareUri(doc.uri)) {
+    // the cli skips files that aren't on disk unless they're marked as unsaved
+    if (Utils.isVirtualFsUri(doc.uri)) heartbeat.is_unsaved_entity = true;
+
+    const extension = path.extname(doc.uri.path);
+    if (
+      Utils.isRemoteUri(doc.uri) ||
+      Utils.isLiveShareUri(doc.uri) ||
+      (Utils.isVirtualFsUri(doc.uri) && AMBIGUOUS_EXTENSIONS.includes(extension.toLowerCase()))
+    ) {
       try {
-        const suffix = Utils.isLiveShareUri(doc.uri) ? path.extname(doc.uri.path) : '';
+        const suffix = Utils.isRemoteUri(doc.uri) ? '' : extension;
         const tmpFile = path.join(
           os.tmpdir(),
           `hackatime-${Date.now()}-${Math.random().toString(36).slice(2)}${suffix}`,
         );
-        await fs.promises.writeFile(tmpFile, doc.getText(), {
-          encoding: doc.encoding as BufferEncoding,
-        });
+        await fs.promises.writeFile(tmpFile, doc.getText(), 'utf8');
         heartbeat.local_file = tmpFile;
         if (!Utils.isLiveShareUri(doc.uri)) heartbeat.entity = doc.fileName;
       } catch (e) {
@@ -2104,19 +2112,16 @@ export class Hackatime {
   }
 
   private getProjectFolder(uri: vscode.Uri): string {
-    // live share paths belong to a virtual filesystem, not this machine.
-    if (Utils.isLiveShareUri(uri)) return '';
+    // live share and remote repository paths belong to a virtual filesystem, not this
+    // machine, so there's no folder to find a project or git repo in.
+    const isVirtual = (u: vscode.Uri) => Utils.isLiveShareUri(u) || Utils.isVirtualFsUri(u);
+    if (isVirtual(uri)) return '';
     if (!vscode.workspace) return '';
-    const workspaceFolder = vscode.workspace.getWorkspaceFolder(uri);
-    if (workspaceFolder) {
-      try {
-        return workspaceFolder.uri.fsPath;
-      } catch (e) {}
-    }
-    if (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length) {
-      return vscode.workspace.workspaceFolders[0].uri.fsPath;
-    }
-    return '';
+    // a local or untitled file can be open in a window whose workspace is virtual
+    const folder =
+      vscode.workspace.getWorkspaceFolder(uri) ?? vscode.workspace.workspaceFolders?.[0];
+    if (!folder || isVirtual(folder.uri)) return '';
+    return folder.uri.fsPath;
   }
 
   private normalizeProjectKey(folder: string): string {

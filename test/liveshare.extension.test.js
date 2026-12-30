@@ -191,4 +191,32 @@ suite('Live Share URI support (extension host)', () => {
     assert.strictEqual(fs.readFileSync(heartbeat.local_file, 'utf8'), document.getText());
     fs.unlinkSync(heartbeat.local_file);
   });
+
+  test('Live Share documents in encodings Node lacks are still copied', async () => {
+    const document = await vscode.workspace.openTextDocument(
+      vscode.Uri.parse('vsls://session-id/project/src/index.ts'),
+      { encoding: 'windows1252' },
+    );
+    assert.strictEqual(document.encoding, 'windows1252');
+    const harness = Object.create(Hackatime.prototype);
+    Object.assign(harness, {
+      dependencies: { isCliInstalled: () => true },
+      logger: {
+        debug: () => {},
+        debugException: (error) => {
+          throw error;
+        },
+      },
+      heartbeats: [],
+      lineChanges: { ai: {}, human: {} },
+      filesWithHumanTyping: {},
+      dedupe: {},
+      sendHeartbeatsIfNecessary: async () => {},
+    });
+    const position = new vscode.Position(0, 0);
+    await harness.appendHeartbeat(document, Date.now(), position, false, false, false, false);
+    const { local_file } = harness.heartbeats[0];
+    assert.strictEqual(fs.readFileSync(local_file, 'utf8'), document.getText());
+    fs.unlinkSync(local_file);
+  });
 });
