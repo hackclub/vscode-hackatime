@@ -132,6 +132,7 @@ export const ALLOWED_SCHEMES = [
   'vscode-chat-code-block',
   'openai-codex',
   'vscode-remote',
+  'vscode-vfs',
   'vsls',
   'vsls-scc',
 ];

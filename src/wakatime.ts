@@ -1467,9 +1467,15 @@ export class Hackatime {
       this.logger.debugException(e),
     );
 
-    if (Utils.isRemoteUri(doc.uri) || Utils.isLiveShareUri(doc.uri)) {
+    // the cli skips entities that aren't on disk, so give it a copy of the content
+    if (
+      Utils.isRemoteUri(doc.uri) ||
+      Utils.isLiveShareUri(doc.uri) ||
+      Utils.isVirtualFsUri(doc.uri)
+    ) {
       try {
-        const suffix = Utils.isLiveShareUri(doc.uri) ? path.extname(doc.uri.path) : '';
+        // the cli detects the language from the local file's extension
+        const suffix = Utils.isRemoteUri(doc.uri) ? '' : path.extname(doc.uri.path);
         const tmpFile = path.join(
           os.tmpdir(),
           `hackatime-${Date.now()}-${Math.random().toString(36).slice(2)}${suffix}`,
@@ -2104,8 +2110,9 @@ export class Hackatime {
   }
 
   private getProjectFolder(uri: vscode.Uri): string {
-    // live share paths belong to a virtual filesystem, not this machine.
-    if (Utils.isLiveShareUri(uri)) return '';
+    // live share and remote repository paths belong to a virtual filesystem, not this
+    // machine, so there's no folder to find a project or git repo in.
+    if (Utils.isLiveShareUri(uri) || Utils.isVirtualFsUri(uri)) return '';
     if (!vscode.workspace) return '';
     const workspaceFolder = vscode.workspace.getWorkspaceFolder(uri);
     if (workspaceFolder) {
