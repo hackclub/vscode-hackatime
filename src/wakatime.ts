@@ -1242,7 +1242,8 @@ export class Hackatime {
       const wsf = vscode.workspace.workspaceFolders?.[0];
       if (wsf) {
         heartbeat.alternate_project = wsf.name;
-        heartbeat.project_folder = wsf.uri.fsPath;
+        const folder = this.getProjectFolder(wsf.uri);
+        if (folder) heartbeat.project_folder = folder;
       }
     }
 
@@ -2113,18 +2114,14 @@ export class Hackatime {
   private getProjectFolder(uri: vscode.Uri): string {
     // live share and remote repository paths belong to a virtual filesystem, not this
     // machine, so there's no folder to find a project or git repo in.
-    if (Utils.isLiveShareUri(uri) || Utils.isVirtualFsUri(uri)) return '';
+    const isVirtual = (u: vscode.Uri) => Utils.isLiveShareUri(u) || Utils.isVirtualFsUri(u);
+    if (isVirtual(uri)) return '';
     if (!vscode.workspace) return '';
-    const workspaceFolder = vscode.workspace.getWorkspaceFolder(uri);
-    if (workspaceFolder) {
-      try {
-        return workspaceFolder.uri.fsPath;
-      } catch (e) {}
-    }
-    if (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length) {
-      return vscode.workspace.workspaceFolders[0].uri.fsPath;
-    }
-    return '';
+    // a local or untitled file can be open in a window whose workspace is virtual
+    const folder =
+      vscode.workspace.getWorkspaceFolder(uri) ?? vscode.workspace.workspaceFolders?.[0];
+    if (!folder || isVirtual(folder.uri)) return '';
+    return folder.uri.fsPath;
   }
 
   private normalizeProjectKey(folder: string): string {

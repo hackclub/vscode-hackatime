@@ -103,4 +103,17 @@ suite('Remote Repositories support (extension host)', () => {
     assert.strictEqual(fs.readFileSync(heartbeat.local_file, 'utf8'), content);
     fs.unlinkSync(heartbeat.local_file);
   });
+
+  test('local files in a virtual workspace have no project folder', () => {
+    const { getWorkspaceFolder } = vscode.workspace;
+    try {
+      for (const uri of ['vscode-vfs://github/hackclub/hackatime', 'vsls:/project']) {
+        vscode.workspace.getWorkspaceFolder = () => ({ uri: vscode.Uri.parse(uri) });
+        const local = vscode.Uri.file('/tmp/notes.md');
+        assert.strictEqual(createHarness().getProjectFolder(local), '');
+      }
+    } finally {
+      vscode.workspace.getWorkspaceFolder = getWorkspaceFolder;
+    }
+  });
 });
