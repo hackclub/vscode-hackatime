@@ -116,5 +116,5 @@ export function activate(ctx: vscode.ExtensionContext) {
 }
 
 export function deactivate() {
-  hackatime.dispose();
+  return hackatime.dispose();
 }
